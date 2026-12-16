@@ -10,8 +10,6 @@ table.insert(Private.LoginFnQueue, function()
 			return
 		end
 
-		local lineAdded = false
-
 		if tooltip.GetItem then
 			local _, link = tooltip:GetItem()
 
@@ -23,7 +21,6 @@ table.insert(Private.LoginFnQueue, function()
 					local fields = { strsplit(":", itemString) }
 
 					tooltip:AddDoubleLine("Item ID", fields[1], 0.5, 0.5, 0.5, 0.5, 0.5, 0.5)
-					lineAdded = true
 
 					local numBonusIDs = tonumber(fields[13])
 
@@ -40,12 +37,9 @@ table.insert(Private.LoginFnQueue, function()
 
 			if spellID then
 				tooltip:AddDoubleLine("Spell ID", spellID, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5)
-				lineAdded = true
 			end
 		end
 
-		if lineAdded then
-			tooltip:Show()
-		end
+		-- No Show() to fit the new lines: TooltipDataHandlerMixin:InternalProcessInfo calls it right after the post calls.
 	end)
 end)

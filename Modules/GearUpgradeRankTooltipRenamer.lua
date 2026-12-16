@@ -68,12 +68,7 @@ table.insert(Private.LoginFnQueue, function()
 				local diff = math.abs(ilvl - expectedIlvl)
 
 				if diff <= step then
-					return {
-						name = tier.name, -- english name
-						minIlvl = tier.minIlvl,
-						maxIlvl = tier.maxIlvl,
-						color = tier.color,
-					}
+					return tier
 				end
 			end
 		end
@@ -81,7 +76,39 @@ table.insert(Private.LoginFnQueue, function()
 		return nil
 	end
 
-	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+	local UPGRADE_LINE_PATTERN = ITEM_UPGRADE_TOOLTIP_FORMAT_STRING:gsub("%%s %%d/%%d", "(%%D+) (%%d+)/(%%d+)")
+	local RANGE_COLOR_MARKUP = CreateColor(157 / 256, 157 / 256, 157 / 256):GenerateHexColorMarkup()
+
+	---@param tooltip GameTooltip
+	---@return FontString? line
+	---@return string? tier
+	---@return string? current
+	---@return string? total
+	local function FindUpgradeLine(tooltip)
+		for lineIndex = 1, tooltip:NumLines() do
+			local line = tooltip:GetLeftLine(lineIndex)
+			local text = line:GetText()
+
+			if text and not issecretvalue(text) then
+				local tier, current, total = text:match(UPGRADE_LINE_PATTERN)
+
+				if tier then
+					return line, tier, current, total
+				end
+			end
+		end
+
+		return nil
+	end
+
+	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip)
+		-- Most items have no upgrade line, so the item itself is only resolved once there is one.
+		local line, tier, current, total = FindUpgradeLine(tooltip)
+
+		if not line then
+			return
+		end
+
 		local _, itemLink = TooltipUtil.GetDisplayedItem(tooltip)
 
 		if not itemLink then
@@ -95,49 +122,24 @@ table.insert(Private.LoginFnQueue, function()
 			return
 		end
 
-		local itemLevel = item:GetCurrentItemLevel()
+		local tierData = GetUpgradeTierData(tonumber(item:GetCurrentItemLevel()), tonumber(current), tonumber(total))
 
-		-- Loop over current tooltip lines
-		for i = 1, tooltip:NumLines() do
-			local line = _G[tooltip:GetName() .. "TextLeft" .. i]
-			local text = line:GetText()
-
-			if
-				text
-				and not issecretvalue(text)
-				and text:match(ITEM_UPGRADE_TOOLTIP_FORMAT_STRING:gsub("%%s %%d/%%d", "(%%D+ %%d+/%%d+)"))
-			then
-				local tier, current, total =
-					text:match(ITEM_UPGRADE_TOOLTIP_FORMAT_STRING:gsub("%%s %%d/%%d", "(%%D+) (%%d+)/(%%d+)"))
-
-				local tierData = GetUpgradeTierData(tonumber(itemLevel), tonumber(current), tonumber(total))
-
-				if not tierData then
-					return
-				end
-
-				-- Modify Upgrade Rank tooltip line
-				local minIlvl = tierData.minIlvl
-				local maxIlvl = tierData.maxIlvl
-				if minIlvl and maxIlvl and itemLevel >= minIlvl and itemLevel <= maxIlvl then
-					local tierHexColorMarkup = tierData.color:GenerateHexColorMarkup()
-					local rangeHexColorMarkup = CreateColor(157 / 256, 157 / 256, 157 / 256):GenerateHexColorMarkup()
-
-					local newLineText = string.format(
-						"%s%d/%d %s|r %s(%d-%d)|r",
-						tierHexColorMarkup,
-						current,
-						total,
-						tier,
-						rangeHexColorMarkup,
-						minIlvl,
-						maxIlvl
-					)
-
-					line:SetText(newLineText)
-					line:Show()
-				end
-			end
+		if not tierData then
+			return
 		end
+
+		line:SetText(
+			string.format(
+				"%s%d/%d %s|r %s(%d-%d)|r",
+				tierData.color:GenerateHexColorMarkup(),
+				current,
+				total,
+				tier,
+				RANGE_COLOR_MARKUP,
+				tierData.minIlvl,
+				tierData.maxIlvl
+			)
+		)
+		line:Show()
 	end)
 end)
