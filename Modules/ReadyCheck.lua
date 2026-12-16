@@ -143,9 +143,13 @@ table.insert(Private.LoginFnQueue, function()
 		"SPELLS_CHANGED",
 	}
 
+	---@type table<number, true>
+	local consumableItemIDs = {}
+
 	for _, consumableTypes in ipairs({ flaskTypes, augmentRuneTypes, weaponEnhancementTypes }) do
 		for _, consumableType in ipairs(consumableTypes) do
 			for _, itemID in ipairs(consumableType.itemIDs) do
+				consumableItemIDs[itemID] = true
 				C_Item.RequestLoadItemDataByID(itemID)
 			end
 		end
@@ -167,6 +171,14 @@ table.insert(Private.LoginFnQueue, function()
 	---@type FunctionContainer?
 	local countdownTicker
 	local isRefreshQueued = false
+	-- Both only hold while the panel is shown, since it listens for what invalidates them only then.
+	---@type table<number, string>?
+	local carriedItemLocations
+	---@type ReadyCheckIconInfo[]?
+	local renderedIcons
+	-- Spares trying every food buff again while one is active.
+	---@type number?
+	local lastFoodBuffID
 	---@type number?
 	local dungeonInstanceID
 	---@type number?
@@ -262,18 +274,24 @@ table.insert(Private.LoginFnQueue, function()
 	end
 
 	---@return table<number, string>
-	local function FindCarriedItems()
+	local function FindCarriedConsumables()
+		if carriedItemLocations and panel:IsShown() then
+			return carriedItemLocations
+		end
+
 		local itemLocations = {}
 
 		for bag = Enum.BagIndex.Backpack, NUM_TOTAL_EQUIPPED_BAG_SLOTS do
 			for slot = 1, C_Container.GetContainerNumSlots(bag) do
 				local itemID = C_Container.GetContainerItemID(bag, slot)
 
-				if itemID and not itemLocations[itemID] then
+				if itemID and consumableItemIDs[itemID] and not itemLocations[itemID] then
 					itemLocations[itemID] = bag .. " " .. slot
 				end
 			end
 		end
+
+		carriedItemLocations = itemLocations
 
 		return itemLocations
 	end
@@ -341,22 +359,38 @@ table.insert(Private.LoginFnQueue, function()
 		table.insert(icons, { itemID = consumableTypes[1].itemIDs[1], isActive = false })
 	end
 
-	-- Status only, unlike the other consumables: NSRT's food list leads with a feast, which a click would drop.
-	---@param icons ReadyCheckIconInfo[]
-	local function CollectFood(icons)
+	---@return number? spellID
+	---@return AuraData? aura
+	local function FindFoodBuff()
+		local lastAura = lastFoodBuffID and C_UnitAuras.GetPlayerAuraBySpellID(lastFoodBuffID)
+
+		if lastAura then
+			return lastFoodBuffID, lastAura
+		end
+
 		for _, spellID in ipairs(foodBuffIDs) do
 			local aura = C_UnitAuras.GetPlayerAuraBySpellID(spellID)
 
 			if aura then
-				table.insert(
-					icons,
-					{ spellID = spellID, isActive = true, expirationTime = GetAuraExpirationTime(aura) }
-				)
-				return
+				return spellID, aura
 			end
 		end
 
-		table.insert(icons, { spellID = FOOD_FALLBACK_SPELL_ID, isActive = false })
+		return nil
+	end
+
+	-- Status only, unlike the other consumables: NSRT's food list leads with a feast, which a click would drop.
+	---@param icons ReadyCheckIconInfo[]
+	local function CollectFood(icons)
+		local spellID, aura = FindFoodBuff()
+		lastFoodBuffID = spellID
+
+		if not aura then
+			table.insert(icons, { spellID = FOOD_FALLBACK_SPELL_ID, isActive = false })
+			return
+		end
+
+		table.insert(icons, { spellID = spellID, isActive = true, expirationTime = GetAuraExpirationTime(aura) })
 	end
 
 	---@param slot number
@@ -553,7 +587,7 @@ table.insert(Private.LoginFnQueue, function()
 
 	---@return ReadyCheckIconInfo[]
 	local function CollectIcons()
-		local itemLocations = FindCarriedItems()
+		local itemLocations = FindCarriedConsumables()
 		---@type ReadyCheckIconInfo[]
 		local icons = {}
 
@@ -581,8 +615,47 @@ table.insert(Private.LoginFnQueue, function()
 		return true
 	end
 
+	---@param left number?
+	---@param right number?
+	---@return boolean
+	local function IsSameExpiration(left, right)
+		if not left or not right then
+			return left == right
+		end
+
+		-- Weapon enchants only report the time left, so their derived expiration jitters between refreshes.
+		return math.abs(left - right) < 1
+	end
+
+	---@param icons ReadyCheckIconInfo[]
+	---@return boolean
+	local function IsAlreadyRendered(icons)
+		if not renderedIcons or #renderedIcons ~= #icons then
+			return false
+		end
+
+		for index, info in ipairs(icons) do
+			local renderedInfo = renderedIcons[index]
+
+			if
+				info.itemID ~= renderedInfo.itemID
+				or info.spellID ~= renderedInfo.spellID
+				or info.useLocation ~= renderedInfo.useLocation
+				or info.targetSlot ~= renderedInfo.targetSlot
+				or info.isActive ~= renderedInfo.isActive
+				or not IsSameExpiration(info.expirationTime, renderedInfo.expirationTime)
+			then
+				return false
+			end
+		end
+
+		return true
+	end
+
 	---@param icons ReadyCheckIconInfo[]
 	local function Render(icons)
+		renderedIcons = icons
+
 		iconPool:ReleaseAll()
 		table.wipe(shownIcons)
 
@@ -629,6 +702,11 @@ table.insert(Private.LoginFnQueue, function()
 		end
 
 		panel:Show()
+
+		if IsAlreadyRendered(icons) then
+			return
+		end
+
 		Render(icons)
 	end
 
@@ -687,11 +765,22 @@ table.insert(Private.LoginFnQueue, function()
 		FrameUtil.UnregisterFrameForEvents(panel, liveEvents)
 		countdownTicker:Cancel()
 		countdownTicker = nil
+		carriedItemLocations = nil
+		renderedIcons = nil
 	end)
 
 	panel:SetScript("OnEvent", function(_, event, unit)
-		if event == "UNIT_AURA" and not auraUnits[unit] then
-			return
+		if event == "UNIT_AURA" then
+			if not auraUnits[unit] then
+				return
+			end
+
+			-- Source of Magic is the only buff looked up on someone else.
+			if unit ~= "player" and not C_SpellBook.IsSpellKnown(SOURCE_OF_MAGIC_SPELL_ID) then
+				return
+			end
+		elseif event == "BAG_UPDATE_DELAYED" then
+			carriedItemLocations = nil
 		end
 
 		QueueRefresh()
