@@ -8,6 +8,8 @@ table.insert(Private.LoginFnQueue, function()
 	local expectedScale = 768 / 1440
 	local currentWidth, currentHeight = GetPhysicalScreenSize()
 
+	local frame = CreateFrame("Frame")
+
 	local function Scale(scaleNumber)
 		local numberedScale = tonumber(scaleNumber) or 1.0
 
@@ -16,15 +18,15 @@ table.insert(Private.LoginFnQueue, function()
 			numberedScale = 1.0
 		end
 
-		-- Don't call SetCVar during combat
-		if not InCombatLockdown() then
-			C_CVar.SetCVar("uiScale", numberedScale)
+		-- Checked at call time because every caller may run after a delay that combat can start within.
+		if InCombatLockdown() then
+			frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+			return
 		end
 
+		C_CVar.SetCVar("uiScale", numberedScale)
 		UIParent:SetScale(numberedScale)
 	end
-
-	local frame = CreateFrame("Frame")
 
 	frame:RegisterEvent("LOADING_SCREEN_DISABLED")
 	frame:RegisterEvent("UI_SCALE_CHANGED")
@@ -32,21 +34,14 @@ table.insert(Private.LoginFnQueue, function()
 
 	frame:SetScript("OnEvent", function(self, event, ...)
 		if event == "PLAYER_REGEN_ENABLED" then
-			C_Timer.After(0.5, function()
-				Scale(expectedScale)
-			end)
-
 			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+			Scale(expectedScale)
 		elseif event == "LOADING_SCREEN_DISABLED" then
 			self:UnregisterEvent("LOADING_SCREEN_DISABLED")
 
-			if InCombatLockdown() then
-				self:RegisterEvent("PLAYER_REGEN_ENABLED")
-			else
-				C_Timer.After(0.5, function()
-					Scale(expectedScale)
-				end)
-			end
+			C_Timer.After(0.5, function()
+				Scale(expectedScale)
+			end)
 		elseif event == "UI_SCALE_CHANGED" then
 			C_Timer.After(0.1, function()
 				local current = tonumber(C_CVar.GetCVar("uiScale"))
