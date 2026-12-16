@@ -124,6 +124,13 @@ table.insert(Private.LoginFnQueue, function()
 		return borderFrame
 	end
 
+	-- Edit Mode icon size scales the viewer, so a 1 unit border is rarely 1 pixel.
+	---@param button CooldownViewerItem
+	---@return number
+	local function GetBorderSize(button)
+		return BORDER_PIXELS * PixelUtil.GetPixelToUIUnitFactor() / button:GetEffectiveScale()
+	end
+
 	---@param button CooldownViewerItem
 	---@param viewerName ViewerName
 	local function ApplySquare(button, viewerName)
@@ -133,8 +140,7 @@ table.insert(Private.LoginFnQueue, function()
 			return
 		end
 
-		-- Edit Mode icon size scales the viewer, so a 1 unit border is rarely 1 pixel.
-		local borderSize = BORDER_PIXELS * PixelUtil.GetPixelToUIUnitFactor() / button:GetEffectiveScale()
+		local borderSize = GetBorderSize(button)
 
 		-- Fill icon to button edges with no zoom crop
 		icon:ClearAllPoints()
@@ -143,10 +149,8 @@ table.insert(Private.LoginFnQueue, function()
 		icon:SetTexCoord(0, 1, 0, 1)
 
 		-- Replace circular swipe with square, inset by border width
-		for i = 1, select("#", button:GetChildren()) do
-			local child = select(i, button:GetChildren())
-
-			if child and child.SetSwipeTexture then
+		for _, child in ipairs({ button:GetChildren() }) do
+			if child.SetSwipeTexture then
 				child:SetSwipeTexture(SQUARE_TEXTURE)
 				child:ClearAllPoints()
 				child:SetPoint("TOPLEFT", button, "TOPLEFT", borderSize, -borderSize)
@@ -300,6 +304,11 @@ table.insert(Private.LoginFnQueue, function()
 		ApplyCountdownFont(button, viewerName)
 	end
 
+	-- Border size each button was last styled with. Blizzard never resets what StyleButton sets on a pooled item, and
+	-- RefreshLayout runs on every full aura update, so a button is only restyled once its pixel size changes.
+	---@type table<CooldownViewerItem, number>
+	local styledBorderSizes = {}
+
 	---@param viewerFrame Frame
 	---@param viewerName ViewerName
 	local function StyleViewer(viewerFrame, viewerName)
@@ -311,32 +320,76 @@ table.insert(Private.LoginFnQueue, function()
 		for _, child in ipairs({ viewerFrame:GetChildren() }) do
 			---@cast child CooldownViewerItem
 			if child.Icon then
-				StyleButton(child, viewerName)
+				local borderSize = GetBorderSize(child)
+
+				if styledBorderSizes[child] ~= borderSize then
+					StyleButton(child, viewerName)
+					styledBorderSizes[child] = borderSize
+				end
 			end
 		end
 	end
 
-	---@return CooldownViewerItem[], CooldownViewerItem[]
-	local function CollectBuffIconChildren()
-		local allIconChildren = {}
-		local visibleIcons = {}
+	---@type CooldownViewerItem[]
+	local buffIconChildren = {}
+	local knownChildCount = 0
+
+	---@return CooldownViewerItem[]
+	local function GetBuffIconChildren()
+		local childCount = BuffIconCooldownViewer:GetNumChildren()
+
+		if childCount == knownChildCount then
+			return buffIconChildren
+		end
+
+		knownChildCount = childCount
+		table.wipe(buffIconChildren)
 
 		for _, child in ipairs({ BuffIconCooldownViewer:GetChildren() }) do
 			---@cast child CooldownViewerItem
-			if child.Icon and child.layoutIndex ~= nil then
-				allIconChildren[#allIconChildren + 1] = child
-
-				if child:IsShown() then
-					visibleIcons[#visibleIcons + 1] = child
-				end
+			if child.Icon then
+				table.insert(buffIconChildren, child)
 			end
 		end
 
-		table.sort(visibleIcons, function(firstChild, secondChild)
-			return (firstChild.layoutIndex or 0) < (secondChild.layoutIndex or 0)
-		end)
+		return buffIconChildren
+	end
 
-		return visibleIcons, allIconChildren
+	-- The placement the last recenter applied. UNIT_AURA reaches the hooks below once per item, so a recenter that
+	-- would reproduce it has to be cheap.
+	---@type CooldownViewerItem[]
+	local placedIcons = {}
+	local placedTotalSlots = 0
+	local placedScale = 0
+	---@type table<CooldownViewerItem, boolean>
+	local placedShownStates = {}
+	-- Set when Blizzard may have re-anchored the icons or their spacing changed, so the placement has to be reapplied.
+	local isPlacementStale = true
+
+	-- Swapped with placedIcons on every placement.
+	---@type CooldownViewerItem[]
+	local visibleIcons = {}
+
+	---@param totalSlots number
+	---@param scale number
+	---@return boolean
+	local function IsAlreadyPlaced(totalSlots, scale)
+		if
+			isPlacementStale
+			or totalSlots ~= placedTotalSlots
+			or scale ~= placedScale
+			or #visibleIcons ~= #placedIcons
+		then
+			return false
+		end
+
+		for index, icon in ipairs(visibleIcons) do
+			if placedIcons[index] ~= icon then
+				return false
+			end
+		end
+
+		return true
 	end
 
 	---@type FunctionContainer?
@@ -348,8 +401,25 @@ table.insert(Private.LoginFnQueue, function()
 	---@type fun()
 	local RecenterBuffIcons
 
+	---@type fun(): boolean
+	local PerformRecenter
+
+	-- Runs for every active item on every aura gained by the player or target, and almost never changes the item.
+	---@param child CooldownViewerItem
+	local function OnAuraAdded(child)
+		if
+			not isPlacementStale
+			and not IsViewerLocked("BuffIconCooldownViewer")
+			and placedShownStates[child] == child:IsShown()
+		then
+			return
+		end
+
+		PerformRecenter()
+	end
+
 	---@return boolean ranOrSkipped false only when the viewer is not initialized yet
-	local function PerformRecenter()
+	function PerformRecenter()
 		if isRecentering then
 			return true
 		end
@@ -369,19 +439,53 @@ table.insert(Private.LoginFnQueue, function()
 
 		isRecentering = true
 
-		local visibleNativeIcons, allIconChildren = CollectBuffIconChildren()
+		local totalSlots = 0
+		table.wipe(visibleIcons)
 
-		for _, child in ipairs(allIconChildren) do
-			if not child.RecenterHooked then
-				child.RecenterHooked = true
-				hooksecurefunc(child, "OnActiveStateChanged", PerformRecenter)
-				hooksecurefunc(child, "OnUnitAuraAddedEvent", PerformRecenter)
-				hooksecurefunc(child, "OnUnitAuraRemovedEvent", PerformRecenter)
+		for _, child in ipairs(GetBuffIconChildren()) do
+			local layoutIndex = child.layoutIndex
+
+			if layoutIndex ~= nil then
+				totalSlots = totalSlots + 1
+
+				if not child.RecenterHooked then
+					child.RecenterHooked = true
+					hooksecurefunc(child, "OnActiveStateChanged", PerformRecenter)
+					hooksecurefunc(child, "OnUnitAuraAddedEvent", OnAuraAdded)
+					hooksecurefunc(child, "OnUnitAuraRemovedEvent", PerformRecenter)
+				end
+
+				local isShown = child:IsShown()
+				placedShownStates[child] = isShown
+
+				if isShown then
+					local position = #visibleIcons + 1
+
+					while position > 1 and visibleIcons[position - 1].layoutIndex > layoutIndex do
+						visibleIcons[position] = visibleIcons[position - 1]
+						position = position - 1
+					end
+
+					visibleIcons[position] = child
+				end
 			end
 		end
 
-		local totalSlots = #allIconChildren
-		local visibleNativeCount = #visibleNativeIcons
+		-- Whole-pixel step and start keep every icon on the same sub-pixel offset; otherwise the
+		-- half-step centering and per-icon rounding make borders and gaps uneven.
+		local scale = BuffIconCooldownViewer:GetEffectiveScale()
+
+		if IsAlreadyPlaced(totalSlots, scale) then
+			isRecentering = false
+			return true
+		end
+
+		visibleIcons, placedIcons = placedIcons, visibleIcons
+		placedTotalSlots = totalSlots
+		placedScale = scale
+		isPlacementStale = false
+
+		local visibleNativeCount = #placedIcons
 
 		if visibleNativeCount == 0 then
 			isRecentering = false
@@ -397,17 +501,13 @@ table.insert(Private.LoginFnQueue, function()
 		local padding = isHorizontal and (BuffIconCooldownViewer.childXPadding or 0)
 			or (BuffIconCooldownViewer.childYPadding or 0)
 
-		-- Whole-pixel step and start keep every icon on the same sub-pixel offset; otherwise the
-		-- half-step centering and per-icon rounding make borders and gaps uneven.
-		local scale = BuffIconCooldownViewer:GetEffectiveScale()
-
 		if isHorizontal then
 			local directionModifier = isNormalDirection and 1 or -1
 			local step = PixelUtil.GetNearestPixelSize(iconWidth + padding, scale)
 			local startX = PixelUtil.GetNearestPixelSize(step * missingSlots / 2, scale) * directionModifier
 			local anchor = isNormalDirection and "TOPLEFT" or "TOPRIGHT"
 
-			for index, icon in ipairs(visibleNativeIcons) do
+			for index, icon in ipairs(placedIcons) do
 				local xOffset = startX + (index - 1) * step * directionModifier
 				icon:ClearAllPoints()
 				icon:SetPoint(anchor, BuffIconCooldownViewer, anchor, xOffset, 0)
@@ -418,7 +518,7 @@ table.insert(Private.LoginFnQueue, function()
 			local startY = -PixelUtil.GetNearestPixelSize(step * missingSlots / 2, scale) * directionModifier
 			local anchor = isNormalDirection and "BOTTOMLEFT" or "TOPLEFT"
 
-			for index, icon in ipairs(visibleNativeIcons) do
+			for index, icon in ipairs(placedIcons) do
 				local yOffset = startY - (index - 1) * step * directionModifier
 				icon:ClearAllPoints()
 				icon:SetPoint(anchor, BuffIconCooldownViewer, anchor, 0, yOffset)
@@ -430,6 +530,8 @@ table.insert(Private.LoginFnQueue, function()
 	end
 
 	function RecenterBuffIcons()
+		isPlacementStale = true
+
 		if recenterTimer then
 			return
 		end
@@ -452,6 +554,9 @@ table.insert(Private.LoginFnQueue, function()
 
 		cd:SetCountdownFont("GameFontHighlightOutline")
 		cd:SetCountdownMillisecondsThreshold(5)
+
+		-- SetCountdownFont replaced the font StyleButton set.
+		styledBorderSizes[item] = nil
 	end
 
 	-- Essential and Utility items already have their font set via cooldownFont KeyValues;
@@ -514,6 +619,7 @@ table.insert(Private.LoginFnQueue, function()
 		end)
 
 		hooksecurefunc(BuffIconCooldownViewer, "Layout", function()
+			isPlacementStale = true
 			PerformRecenter()
 		end)
 
