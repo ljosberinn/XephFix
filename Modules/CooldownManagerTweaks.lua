@@ -43,6 +43,24 @@ table.insert(Private.LoginFnQueue, function()
 
 	---@alias ViewerName "EssentialCooldownViewer"|"UtilityCooldownViewer"|"BuffIconCooldownViewer"
 
+	-- From 12.2 the item templates in CooldownViewer.xml deny addon access while their data is secret,
+	-- so styling waits until the restriction lifts.
+	local isRestylePending = false
+
+	---@param viewerName ViewerName
+	---@return boolean
+	local function IsViewerLocked(viewerName)
+		if not Private.Is12_2OrLater then
+			return false
+		end
+
+		if viewerName == "BuffIconCooldownViewer" then
+			return C_Secrets.ShouldAurasBeSecret()
+		end
+
+		return C_Secrets.ShouldCooldownsBeSecret()
+	end
+
 	---@type string
 	local SQUARE_TEXTURE = "Interface\\Buttons\\WHITE8x8"
 
@@ -107,7 +125,8 @@ table.insert(Private.LoginFnQueue, function()
 	end
 
 	---@param button CooldownViewerItem
-	local function ApplySquare(button)
+	---@param viewerName ViewerName
+	local function ApplySquare(button, viewerName)
 		local icon = button.Icon
 
 		if not icon then
@@ -155,11 +174,19 @@ table.insert(Private.LoginFnQueue, function()
 			button.PandemicHooked = true
 
 			hooksecurefunc(button, "TriggerPandemicAlert", function()
+				if IsViewerLocked(viewerName) then
+					return
+				end
+
 				if button.PandemicIcon then
 					button.PandemicIcon:SetScale(1.38)
 				end
 
 				C_Timer.After(0, function()
+					if IsViewerLocked(viewerName) then
+						return
+					end
+
 					if button.PandemicIcon then
 						button.PandemicIcon:SetScale(1.38)
 					end
@@ -171,6 +198,10 @@ table.insert(Private.LoginFnQueue, function()
 			button.PandemicBorderHooked = true
 
 			hooksecurefunc(button, "ShowPandemicStateFrame", function()
+				if IsViewerLocked(viewerName) then
+					return
+				end
+
 				if button.PandemicIcon and button.PandemicIcon.Border then
 					button.PandemicIcon.Border:SetAlpha(0)
 				end
@@ -264,7 +295,7 @@ table.insert(Private.LoginFnQueue, function()
 	---@param button CooldownViewerItem
 	---@param viewerName ViewerName
 	local function StyleButton(button, viewerName)
-		ApplySquare(button)
+		ApplySquare(button, viewerName)
 		ApplyStack(button, viewerName)
 		ApplyCountdownFont(button, viewerName)
 	end
@@ -272,6 +303,11 @@ table.insert(Private.LoginFnQueue, function()
 	---@param viewerFrame Frame
 	---@param viewerName ViewerName
 	local function StyleViewer(viewerFrame, viewerName)
+		if IsViewerLocked(viewerName) then
+			isRestylePending = true
+			return
+		end
+
 		for _, child in ipairs({ viewerFrame:GetChildren() }) do
 			---@cast child CooldownViewerItem
 			if child.Icon then
@@ -323,6 +359,11 @@ table.insert(Private.LoginFnQueue, function()
 		end
 
 		if EditModeManagerFrame.layoutApplyInProgress then
+			return true
+		end
+
+		if IsViewerLocked("BuffIconCooldownViewer") then
+			isRestylePending = true
 			return true
 		end
 
@@ -425,21 +466,39 @@ table.insert(Private.LoginFnQueue, function()
 		cd:SetCountdownMillisecondsThreshold(4)
 	end
 
+	---@param itemMixin table
+	---@param viewerName ViewerName
+	---@param SetupItem fun(item: CooldownViewerItem)
+	local function HookItemOnLoad(itemMixin, viewerName, SetupItem)
+		hooksecurefunc(itemMixin, "OnLoad", function(self)
+			if IsViewerLocked(viewerName) then
+				isRestylePending = true
+				return
+			end
+
+			StyleButton(self, viewerName)
+			SetupItem(self)
+		end)
+	end
+
+	---@param viewerFrame Frame
+	---@param viewerName ViewerName
+	---@param SetupItem fun(item: CooldownViewerItem)
+	local function SetupViewerItems(viewerFrame, viewerName, SetupItem)
+		if IsViewerLocked(viewerName) then
+			isRestylePending = true
+			return
+		end
+
+		for _, child in ipairs({ viewerFrame:GetChildren() }) do
+			SetupItem(child)
+		end
+	end
+
 	EventUtil.ContinueOnAddOnLoaded("Blizzard_CooldownViewer", function()
-		hooksecurefunc(CooldownViewerEssentialItemMixin, "OnLoad", function(self)
-			StyleButton(self, "EssentialCooldownViewer")
-			SetupCooldownItem(self)
-		end)
-
-		hooksecurefunc(CooldownViewerUtilityItemMixin, "OnLoad", function(self)
-			StyleButton(self, "UtilityCooldownViewer")
-			SetupCooldownItem(self)
-		end)
-
-		hooksecurefunc(CooldownViewerBuffIconItemMixin, "OnLoad", function(self)
-			StyleButton(self, "BuffIconCooldownViewer")
-			SetupBuffIconItem(self)
-		end)
+		HookItemOnLoad(CooldownViewerEssentialItemMixin, "EssentialCooldownViewer", SetupCooldownItem)
+		HookItemOnLoad(CooldownViewerUtilityItemMixin, "UtilityCooldownViewer", SetupCooldownItem)
+		HookItemOnLoad(CooldownViewerBuffIconItemMixin, "BuffIconCooldownViewer", SetupBuffIconItem)
 
 		hooksecurefunc(EssentialCooldownViewer, "RefreshLayout", function()
 			StyleViewer(EssentialCooldownViewer, "EssentialCooldownViewer")
@@ -470,18 +529,26 @@ table.insert(Private.LoginFnQueue, function()
 		EventRegistry:RegisterFrameEventAndCallback("UI_SCALE_CHANGED", StyleAllViewers)
 		EventRegistry:RegisterFrameEventAndCallback("DISPLAY_SIZE_CHANGED", StyleAllViewers)
 
-		StyleAllViewers()
+		local function RestyleAll()
+			StyleAllViewers()
 
-		for _, child in ipairs({ BuffIconCooldownViewer:GetChildren() }) do
-			SetupBuffIconItem(child)
+			SetupViewerItems(BuffIconCooldownViewer, "BuffIconCooldownViewer", SetupBuffIconItem)
+			SetupViewerItems(EssentialCooldownViewer, "EssentialCooldownViewer", SetupCooldownItem)
+			SetupViewerItems(UtilityCooldownViewer, "UtilityCooldownViewer", SetupCooldownItem)
 		end
 
-		for _, child in ipairs({ EssentialCooldownViewer:GetChildren() }) do
-			SetupCooldownItem(child)
+		local function ApplyPendingRestyle()
+			if not isRestylePending then
+				return
+			end
+
+			isRestylePending = false
+			RestyleAll()
 		end
 
-		for _, child in ipairs({ UtilityCooldownViewer:GetChildren() }) do
-			SetupCooldownItem(child)
-		end
+		EventRegistry:RegisterFrameEventAndCallback("PLAYER_REGEN_ENABLED", ApplyPendingRestyle)
+		EventRegistry:RegisterFrameEventAndCallback("ADDON_RESTRICTION_STATE_CHANGED", ApplyPendingRestyle)
+
+		RestyleAll()
 	end)
 end)

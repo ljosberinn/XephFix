@@ -371,20 +371,46 @@ table.insert(Private.LoginFnQueue, function()
 		return select(6, C_Item.GetItemInfoInstant(itemID)) == Enum.ItemClass.Weapon
 	end
 
+	---@param slot number
+	---@return number? enchantID
+	---@return number? remainingMilliseconds
+	local function GetTemporaryWeaponEnchant(slot)
+		if not Private.Is12_2OrLater then
+			local enchantInfo = C_PaperDollInfo.GetTemporaryEnchantmentInfo(slot)
+
+			if not enchantInfo then
+				return nil
+			end
+
+			return enchantInfo.enchantID, enchantInfo.remainingTimeMs
+		end
+
+		-- From 12.2 GetTemporaryEnchantmentInfo reports a Shaman imbue over an oil on the same weapon.
+		local weaponSlot = slot == INVSLOT_MAINHAND and Enum.WeaponSlot.MainHand or Enum.WeaponSlot.OffHand
+
+		for _, enchant in ipairs(C_Item.GetWeaponEnchantInfo(weaponSlot)) do
+			if enchant.hasEnchant and enchant.enchantType == Enum.ItemEnchantType.Temporary then
+				return enchant.enchantID, enchant.timeLeft
+			end
+		end
+
+		return nil
+	end
+
 	---@param icons ReadyCheckIconInfo[]
 	---@param itemLocations table<number, string>
 	local function CollectWeaponEnhancements(icons, itemLocations)
 		for _, slot in ipairs({ INVSLOT_MAINHAND, INVSLOT_OFFHAND }) do
 			if HoldsWeapon(slot) then
-				local enchantInfo = C_PaperDollInfo.GetTemporaryEnchantmentInfo(slot)
+				local enchantID, remainingMilliseconds = GetTemporaryWeaponEnchant(slot)
 
 				-- Matched per type, so one applied oil doesn't mark every type on that hand as active.
 				CollectConsumables(icons, weaponEnhancementTypes, itemLocations, function(enhancementType)
-					if not enchantInfo or not enhancementType.enchantIDs[enchantInfo.enchantID] then
+					if not enchantID or not enhancementType.enchantIDs[enchantID] then
 						return false
 					end
 
-					return true, GetTime() + enchantInfo.remainingTimeMs / 1000
+					return true, GetTime() + remainingMilliseconds / 1000
 				end, slot)
 			end
 		end
