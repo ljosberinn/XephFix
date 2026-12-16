@@ -313,11 +313,14 @@ table.insert(Private.LoginFnQueue, function()
 	local empowerStageCount = 0
 	local empowerStartTime = 0
 
+	-- Expired icons are skipped, as they only reappear as the newest one or through Edit Mode, which both lay out again.
 	local function LayoutHistory()
 		for age = 0, HISTORY_SIZE - 1 do
 			local icon = historyIcons[(newestIndex - age - 1) % HISTORY_SIZE + 1]
-			icon:ClearAllPoints()
-			icon:SetPoint("TOPLEFT", slotOffsets[HISTORY_SIZE - age], 0)
+
+			if icon:IsShown() then
+				icon:SetPoint("TOPLEFT", slotOffsets[HISTORY_SIZE - age], 0)
+			end
 		end
 	end
 
@@ -664,6 +667,8 @@ table.insert(Private.LoginFnQueue, function()
 			icon:SetAlpha(1)
 			icon:Show()
 		end
+
+		LayoutHistory()
 
 		currentIcon.Icon:SetTexture(GetPreviewTexture())
 		currentIcon.SpellID:SetText("")

@@ -192,9 +192,7 @@ table.insert(Private.LoginFnQueue, function()
 					return
 				end
 
-				local reminders = self:BuildReminders()
 				local mapId = C_Map.GetBestMapForUnit("player")
-
 
 				if mapId == nil or self.lastMapId == mapId then
 					return
@@ -202,6 +200,7 @@ table.insert(Private.LoginFnQueue, function()
 
 				self.lastMapId = mapId
 
+				local reminders = self:BuildReminders()
 				local currentZoneSpells = reminders[mapId] or {}
 
 				-- talent reminders

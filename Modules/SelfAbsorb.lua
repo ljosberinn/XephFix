@@ -53,8 +53,12 @@ table.insert(Private.LoginFnQueue, function()
 
 	local unit = PlayerFrame.unit
 
-	local function Update()
-		absorbBar:SetMinMaxValues(0, UnitHealthMax(unit))
+	---@param event WowEvent?
+	local function Update(_, event)
+		if event ~= "UNIT_ABSORB_AMOUNT_CHANGED" then
+			absorbBar:SetMinMaxValues(0, UnitHealthMax(unit))
+		end
+
 		absorbBar:SetValue(UnitGetTotalAbsorbs(unit))
 
 		UnitGetDetailedHealPrediction(unit, nil, calculator)

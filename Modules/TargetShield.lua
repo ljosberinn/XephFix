@@ -10,43 +10,40 @@ table.insert(Private.LoginFnQueue, function()
 	frame:SetSize(100, 24)
 	frame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
 	frame:RegisterEvent("PLAYER_TARGET_CHANGED")
-	frame:RegisterEvent("UNIT_ABSORB_AMOUNT_CHANGED")
+	frame:RegisterUnitEvent("UNIT_ABSORB_AMOUNT_CHANGED", "target")
 
 	frame.text = frame:CreateFontString(nil, "OVERLAY", "GameTooltipText")
 	frame.text:SetPoint("CENTER", frame)
 	frame.text:SetFontHeight(18)
 
-	frame:SetScript("OnEvent", function(self, event, ...)
-		if event == "UNIT_ABSORB_AMOUNT_CHANGED" then
-			local unit = ...
+	local isUpdateQueued = false
 
-			if unit ~= "target" then
-				return
-			end
-		end
+	local function Update()
+		isUpdateQueued = false
 
-		if self.timer then
+		if
+			not UnitExists("target")
+			or UnitIsPlayer("target")
+			or (UnitIsFriend("player", "target") and not UnitCanAttack("player", "target"))
+		then
+			frame:SetAlpha(0)
 			return
 		end
 
-		self.timer = C_Timer.NewTimer(0.33, function()
-			self.timer = nil
+		local total = UnitGetTotalAbsorbs("target")
 
-			if
-				not UnitExists("target")
-				or UnitIsPlayer("target")
-				or (UnitIsFriend("player", "target") and not UnitCanAttack("player", "target"))
-			then
-				self:SetAlpha(0)
-				return
-			end
+		frame.text:SetText(string.format("ABSORB: %s", AbbreviateNumbers(total)))
+		frame.text:ClearAllPoints()
+		frame.text:SetPoint("CENTER", frame)
+		frame:SetAlpha(total)
+	end
 
-			local total = UnitGetTotalAbsorbs("target")
+	frame:SetScript("OnEvent", function()
+		if isUpdateQueued then
+			return
+		end
 
-			self.text:SetText(string.format("ABSORB: %s", AbbreviateNumbers(total)))
-			self.text:ClearAllPoints()
-			self.text:SetPoint("CENTER", self)
-			self:SetAlpha(total)
-		end)
+		isUpdateQueued = true
+		C_Timer.After(0.33, Update)
 	end)
 end)
