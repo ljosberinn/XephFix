@@ -99,10 +99,24 @@ table.insert(Private.LoginFnQueue, function()
 			or slot == Enum.InventoryType.IndexCloakType
 	end
 
+	---@class CharacterSheetSlotFrames
+	---@field LevelText FontString
+	---@field EnchantText FontString
+	---@field GemFrames [Button, Button, Button]
+
+	---@type table<string, CharacterSheetSlotFrames>
+	local slotFrames = {}
+
 	---@param slot number
 	---@param slotFrameName string
 	---@return FontString, FontString, [Button, Button, Button]
 	local function SetupFrames(slot, slotFrameName)
+		local existingFrames = slotFrames[slotFrameName]
+
+		if existingFrames then
+			return existingFrames.LevelText, existingFrames.EnchantText, existingFrames.GemFrames
+		end
+
 		local rightSide = IsRightSide(slot)
 		local framePoint = rightSide and "RIGHT" or "LEFT"
 		local parentPoint = rightSide and "LEFT" or "RIGHT"
@@ -121,6 +135,7 @@ table.insert(Private.LoginFnQueue, function()
 				LevelText:SetPoint(framePoint, parentFrame, parentPoint, offsetX, 0)
 			end
 
+			LevelText:SetFont(LevelText:GetFont(), 12)
 			LevelText:SetShadowColor(0, 0, 0)
 			LevelText:SetShadowOffset(1, -1)
 		end
@@ -129,6 +144,7 @@ table.insert(Private.LoginFnQueue, function()
 		if EnchantText == nil then
 			EnchantText = parentFrame:CreateFontString(slotFrameName .. "XephEnchant", "ARTWORK", "GameTooltipText")
 			EnchantText:SetPoint(framePoint, parentFrame, parentPoint, offsetX, -12)
+			EnchantText:SetFont(EnchantText:GetFont(), 10)
 			EnchantText:SetShadowColor(0, 0, 0)
 			EnchantText:SetShadowOffset(1, -1)
 		end
@@ -154,10 +170,14 @@ table.insert(Private.LoginFnQueue, function()
 			end
 		end
 
+		slotFrames[slotFrameName] = { LevelText = LevelText, EnchantText = EnchantText, GemFrames = GemFrames }
+
 		return LevelText, EnchantText, GemFrames
 	end
 
 	local missingEnchantsLabel = "cheap fuck"
+	local ENCHANT_PATTERN = ENCHANTED_TOOLTIP_LINE:gsub("%%s", "(.+)")
+	local ITEM_LEVEL_PATTERN = ITEM_LEVEL:gsub("%%d", "(%%d+)")
 
 	-- GetItemInfo can succeed while the link's tooltip data is still loading,
 	-- so incomplete slots are rescanned once TOOLTIP_DATA_UPDATE delivers it
@@ -181,7 +201,7 @@ table.insert(Private.LoginFnQueue, function()
 
 		for _, line in ipairs(tooltipData.lines) do
 			local leftText = line.leftText or ""
-			local foundEnchant = leftText:match(ENCHANTED_TOOLTIP_LINE:gsub("%%s", "(.+)"))
+			local foundEnchant = leftText:match(ENCHANT_PATTERN)
 
 			if foundEnchant ~= nil then
 				local qualityPosition = string.find(foundEnchant, "|A:")
@@ -195,7 +215,7 @@ table.insert(Private.LoginFnQueue, function()
 				end
 			end
 
-			local foundLevel = leftText:match(ITEM_LEVEL:gsub("%%d", "(%%d+)"))
+			local foundLevel = leftText:match(ITEM_LEVEL_PATTERN)
 
 			if foundLevel then
 				initialItemLevel = foundLevel
@@ -274,17 +294,11 @@ table.insert(Private.LoginFnQueue, function()
 		local itemLevel, enchant = ParseItemLevelAndEnchant(unit, slot, itemLink, initialItemLevel)
 
 		-- -- set iLvl
-		local levelFont = LevelText:GetFont()
-		LevelText:SetFont(levelFont, 12)
-
 		local colorInfo = ColorManager.GetColorDataForItemQuality(itemQuality)
 		LevelText:SetText(colorInfo.hex .. itemLevel .. "|r")
 		LevelText:Show()
 
 		-- set enchant
-		local enchantFont = EnchantText:GetFont()
-		EnchantText:SetFont(enchantFont, 10)
-
 		local color = enchant == missingEnchantsLabel and "FFFF0000" or "FF00FF00"
 
 		-- find and strip existing color
@@ -357,6 +371,68 @@ table.insert(Private.LoginFnQueue, function()
 		end
 	end
 
+	local eventFrame = CreateFrame("Frame")
+
+	-- These fire constantly for tooltips and items of every other origin, so they are only listened to while a panel is
+	-- open. Opening one rescans all of its slots, so nothing is missed in between.
+	local function UpdateEventRegistration()
+		if characterOpen then
+			eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+			eventFrame:RegisterUnitEvent("UNIT_INVENTORY_CHANGED", "player")
+		else
+			eventFrame:UnregisterEvent("PLAYER_EQUIPMENT_CHANGED")
+			eventFrame:UnregisterEvent("UNIT_INVENTORY_CHANGED")
+		end
+
+		if characterOpen or inspecting then
+			eventFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+			eventFrame:RegisterEvent("TOOLTIP_DATA_UPDATE")
+		else
+			eventFrame:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
+			eventFrame:UnregisterEvent("TOOLTIP_DATA_UPDATE")
+			table.wipe(itemInfoRequested)
+			table.wipe(pendingTooltipData)
+		end
+	end
+
+	---@param isOpen boolean
+	local function SetCharacterOpen(isOpen)
+		characterOpen = isOpen
+		UpdateEventRegistration()
+	end
+
+	---@param isInspecting boolean
+	local function SetInspecting(isInspecting)
+		inspecting = isInspecting
+		UpdateEventRegistration()
+	end
+
+	---@type table<number, true>
+	local queuedPlayerSlots = {}
+	local isPlayerUpdateQueued = false
+
+	local function UpdateQueuedPlayerSlots()
+		isPlayerUpdateQueued = false
+
+		if characterOpen then
+			for slot in pairs(queuedPlayerSlots) do
+				UpdateSlot("player", slot)
+			end
+		end
+
+		table.wipe(queuedPlayerSlots)
+	end
+
+	-- Swapping an equipment set fires both events once per piece, and one of them covers every slot.
+	local function QueuePlayerUpdate()
+		if isPlayerUpdateQueued then
+			return
+		end
+
+		isPlayerUpdateQueued = true
+		RunNextFrame(UpdateQueuedPlayerSlots)
+	end
+
 	hooksecurefunc("PaperDollFrame_UpdateStats", function()
 		local maxItemLevel, equippedItemLevel = GetAverageItemLevel()
 		local str = maxItemLevel == equippedItemLevel and string.format("%.2f", equippedItemLevel)
@@ -367,15 +443,16 @@ table.insert(Private.LoginFnQueue, function()
 
 	-- instead of using triggers, just run when the character frame is shown
 	PaperDollFrame:HookScript("OnShow", function(self)
-		if not characterOpen then -- OnShow can be called multiple times?
-			UpdateAllSlots("player")
+		if characterOpen then -- OnShow can be called multiple times?
+			return
 		end
 
-		characterOpen = true
+		SetCharacterOpen(true)
+		UpdateAllSlots("player")
 	end)
 
 	PaperDollFrame:HookScript("OnHide", function(self)
-		characterOpen = false
+		SetCharacterOpen(false)
 	end)
 
 	-- inspect is delay loaded, but we can hook functions instead
@@ -385,37 +462,29 @@ table.insert(Private.LoginFnQueue, function()
 		hooksecurefunc("InspectFrame_LoadUI", function()
 			if not inspectHooked then
 				InspectPaperDollFrame:HookScript("OnShow", function(self)
-					inspecting = true
+					SetInspecting(true)
 				end)
 				InspectPaperDollFrame:HookScript("OnHide", function(self)
-					inspecting = false
+					SetInspecting(false)
 				end)
 				inspectHooked = true
 			end
 
-			inspecting = true
+			SetInspecting(true)
 		end)
 	end
 
-	local eventFrame = CreateFrame("Frame")
-	eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 	eventFrame:RegisterEvent("INSPECT_READY")
-	eventFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-	eventFrame:RegisterEvent("UNIT_INVENTORY_CHANGED")
-	eventFrame:RegisterEvent("TOOLTIP_DATA_UPDATE")
 
 	eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if event == "PLAYER_EQUIPMENT_CHANGED" then
-			if not characterOpen then
-				return
-			end
-
 			local slotId = ...
 			if slotId == nil then
 				return
 			end
 
-			UpdateSlot("player", slotId)
+			queuedPlayerSlots[slotId] = true
+			QueuePlayerUpdate()
 		elseif event == "INSPECT_READY" then
 			-- Fired, possibly multiple times, when inspect data is ready
 			if not inspecting then
@@ -430,10 +499,6 @@ table.insert(Private.LoginFnQueue, function()
 			UpdateAllSlots(lastInspectUnit)
 		elseif event == "GET_ITEM_INFO_RECEIVED" then
 			-- GetItemInfo for uncached item data is ready
-			if not characterOpen and not inspecting then
-				return
-			end
-
 			local itemId = ...
 			if itemId == nil or itemInfoRequested[itemId] == nil then
 				return
@@ -444,16 +509,11 @@ table.insert(Private.LoginFnQueue, function()
 			UpdateSlot(request.unit, request.slot)
 		elseif event == "UNIT_INVENTORY_CHANGED" then
 			-- needed for item enchants
-			if not characterOpen then
-				return
+			for slot = Enum.InventoryType.IndexHeadType, Enum.InventoryType.IndexTabardType do
+				queuedPlayerSlots[slot] = true
 			end
 
-			local unit = ...
-			if unit ~= "player" then
-				return
-			end
-
-			UpdateAllSlots(unit)
+			QueuePlayerUpdate()
 		elseif event == "TOOLTIP_DATA_UPDATE" then
 			local dataInstanceId = ...
 
@@ -463,11 +523,6 @@ table.insert(Private.LoginFnQueue, function()
 
 			local request = pendingTooltipData[dataInstanceId]
 			pendingTooltipData[dataInstanceId] = nil
-
-			if not characterOpen and not inspecting then
-				return
-			end
-
 			UpdateSlot(request.unit, request.slot)
 		end
 	end)

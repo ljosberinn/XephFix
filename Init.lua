@@ -2,6 +2,7 @@ local addonName, Private = ...
 
 Private.LoginFnQueue = {}
 Private.IsClassicForever = WOW_PROJECT_ID == WOW_PROJECT_CAMELOT
+Private.Is12_2OrLater = select(4, GetBuildInfo()) >= 120200
 
 EventUtil.ContinueOnAddOnLoaded(addonName, function()
 	XephUISaved = XephUISaved or {}

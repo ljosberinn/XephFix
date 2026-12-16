@@ -150,8 +150,8 @@ table.insert(Private.LoginFnQueue, function()
 
 		local color = C_ChallengeMode.GetDungeonScoreRarityColor(score) or HIGHLIGHT_FONT_COLOR
 
+		-- No Show() to fit the new line: TooltipDataHandlerMixin:InternalProcessInfo calls it right after the post calls.
 		GameTooltip:AddDoubleLine(DUNGEON_SCORE, color:WrapTextInColorCode(tostring(math.floor(score))))
-		GameTooltip:Show()
 	end
 
 	---@return number? lineIndex

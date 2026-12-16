@@ -13,6 +13,10 @@ table.insert(Private.LoginFnQueue, function()
 		-- and (instanceType == "party" or instanceType == "raid")
 		local enable = inInstance and instanceType == "party" and difficultyId ~= 208 -- delves
 
+		if C_CVar.GetCVarBool("damageMeterEnabled") == enable then
+			return
+		end
+
 		C_CVar.SetCVar("damageMeterEnabled", enable and 1 or 0)
 	end
 

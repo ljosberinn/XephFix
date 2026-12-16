@@ -155,29 +155,46 @@ table.insert(Private.LoginFnQueue, function()
 	---@type table<number, string>
 	local reportedUpgrades = {}
 
-	local function OnUpdate()
-		local itemSlots = {
-			INVSLOT_HEAD,
-			INVSLOT_NECK,
-			INVSLOT_SHOULDER,
-			INVSLOT_CHEST,
-			INVSLOT_WAIST,
-			INVSLOT_LEGS,
-			INVSLOT_FEET,
-			INVSLOT_WRIST,
-			INVSLOT_HAND,
-			INVSLOT_FINGER1,
-			INVSLOT_FINGER2,
-			INVSLOT_TRINKET1,
-			INVSLOT_TRINKET2,
-			INVSLOT_BACK,
-			INVSLOT_MAINHAND,
-			INVSLOT_OFFHAND,
-		}
+	local itemSlots = {
+		INVSLOT_HEAD,
+		INVSLOT_NECK,
+		INVSLOT_SHOULDER,
+		INVSLOT_CHEST,
+		INVSLOT_WAIST,
+		INVSLOT_LEGS,
+		INVSLOT_FEET,
+		INVSLOT_WRIST,
+		INVSLOT_HAND,
+		INVSLOT_FINGER1,
+		INVSLOT_FINGER2,
+		INVSLOT_TRINKET1,
+		INVSLOT_TRINKET2,
+		INVSLOT_BACK,
+		INVSLOT_MAINHAND,
+		INVSLOT_OFFHAND,
+	}
+
+	---@type table<number, ItemLocationMixin>
+	local itemLocations = {}
+
+	for _, slot in ipairs(itemSlots) do
+		itemLocations[slot] = ItemLocation:CreateFromEquipmentSlot(slot)
+	end
+
+	-- The link each slot's upgrade track was parsed from, as bags update far more often than gear changes.
+	---@type table<number, string>
+	local parsedLinks = {}
+	---@type table<number, { min: number, max: number }?>
+	local upgradeTracks = {}
+
+	local isCheckQueued = false
+
+	local function CheckForUpgrades()
+		isCheckQueued = false
 
 		for i = 1, #itemSlots do
 			local slot = itemSlots[i]
-			local itemLoc = ItemLocation:CreateFromEquipmentSlot(slot)
+			local itemLoc = itemLocations[slot]
 
 			if itemLoc:IsValid() then
 				local currentItemLevel = C_Item.GetCurrentItemLevel(itemLoc)
@@ -186,8 +203,12 @@ table.insert(Private.LoginFnQueue, function()
 					local itemLink = C_Item.GetItemLink(itemLoc)
 
 					if itemLink then
-						local bonusIds = GetBonusIds(itemLink)
-						local upgradeTrack = GetUpgradeTrack(bonusIds)
+						if parsedLinks[slot] ~= itemLink then
+							parsedLinks[slot] = itemLink
+							upgradeTracks[slot] = GetUpgradeTrack(GetBonusIds(itemLink))
+						end
+
+						local upgradeTrack = upgradeTracks[slot]
 
 						if upgradeTrack and currentItemLevel < upgradeTrack.max then
 							local redundancySlot = slot == INVSLOT_OFFHAND and Enum.ItemRedundancySlot.Offhand
@@ -222,5 +243,13 @@ table.insert(Private.LoginFnQueue, function()
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 	frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 	frame:RegisterEvent("BAG_UPDATE_DELAYED")
-	frame:SetScript("OnEvent", OnUpdate)
+	-- Swapping an equipment set fires PLAYER_EQUIPMENT_CHANGED once per piece.
+	frame:SetScript("OnEvent", function()
+		if isCheckQueued then
+			return
+		end
+
+		isCheckQueued = true
+		RunNextFrame(CheckForUpgrades)
+	end)
 end)

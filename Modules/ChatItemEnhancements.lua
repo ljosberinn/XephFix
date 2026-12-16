@@ -101,6 +101,17 @@ table.insert(Private.LoginFnQueue, function()
 		return AppendIcon(texture, link)
 	end
 
+	---@param link string
+	---@return string
+	local function FormatLinkInMessage(link)
+		return FormatItemLink(FormatItemLinkWithLevel(link))
+	end
+
+	-- Every chat frame showing an event filters the same message again within the same frame.
+	---@type string?, string?, string?
+	local lastEvent, lastMessage, lastFormattedMessage
+	local lastFormatTime = 0
+
 	---@param _ ChatFrame
 	---@param event WowEvent
 	---@param message string
@@ -114,16 +125,33 @@ table.insert(Private.LoginFnQueue, function()
 			return false
 		end
 
-		message = message:gsub(ITEM_LINK_PATTERN, function(link)
-			link = FormatItemLinkWithLevel(link)
-			return FormatItemLink(link)
-		end)
+		local hasItemLink = message:find("|Hitem:", 1, true) ~= nil
+		local hasCurrencyLink = (event == "CHAT_MSG_LOOT" or event == "CHAT_MSG_CURRENCY")
+			and message:find("|Hcurrency:", 1, true) ~= nil
 
-		if event == "CHAT_MSG_LOOT" or event == "CHAT_MSG_CURRENCY" then
-			message = message:gsub(CURRENCY_LINK_PATTERN, FormatCurrencyLink)
+		if not hasItemLink and not hasCurrencyLink then
+			return false
 		end
 
-		return false, message, ...
+		local now = GetTime()
+
+		if now == lastFormatTime and event == lastEvent and message == lastMessage then
+			return false, lastFormattedMessage, ...
+		end
+
+		local formattedMessage = message
+
+		if hasItemLink then
+			formattedMessage = formattedMessage:gsub(ITEM_LINK_PATTERN, FormatLinkInMessage)
+		end
+
+		if hasCurrencyLink then
+			formattedMessage = formattedMessage:gsub(CURRENCY_LINK_PATTERN, FormatCurrencyLink)
+		end
+
+		lastFormatTime, lastEvent, lastMessage, lastFormattedMessage = now, event, message, formattedMessage
+
+		return false, formattedMessage, ...
 	end
 
 	for _, event in ipairs({
